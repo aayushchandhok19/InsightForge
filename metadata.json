@@ -1,0 +1,6 @@
+{
+  "name": "InsightForge",
+  "description": "Business Performance & Decision Intelligence Platform — transforming operational, sales, inventory, supply chain, customer, and HR data into actionable decisions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
