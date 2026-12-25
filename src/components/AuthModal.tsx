@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { UserProfile } from '../types/domain';
-import { apiUrl } from '../lib/api';
+import { apiUrl, readJsonSafe } from '../lib/api';
 
 interface AuthModalProps {
   open: boolean;
@@ -20,6 +20,13 @@ export function AuthModal({ open, initialMode = 'login', onClose, onAuthenticate
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setError('');
+    }
+  }, [open, initialMode]);
+
   if (!open) return null;
 
   const submit = async (e: React.FormEvent) => {
@@ -34,9 +41,9 @@ export function AuthModal({ open, initialMode = 'login', onClose, onAuthenticate
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Authentication failed');
+      const data = await readJsonSafe<{ error?: string; token?: string; user?: UserProfile }>(res);
+      if (!res.ok || !data?.token || !data?.user) {
+        setError(data?.error || `Authentication failed (HTTP ${res.status}).`);
         setBusy(false);
         return;
       }
