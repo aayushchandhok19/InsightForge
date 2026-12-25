@@ -344,15 +344,69 @@ const excelExportSchema = z.object({
     .default([]),
 });
 
+function toOriginUrl(hostOrUrl?: string): string {
+  const val = (hostOrUrl || '').trim().replace(/\/+$/, '');
+  if (!val) return '';
+  return /^https?:\/\//i.test(val) ? val : `https://${val}`;
+}
+
 function buildAllowedOrigins(): Set<string> {
   const raw = (process.env.ALLOWED_ORIGINS || '').trim();
   const list = raw
-    ? raw.split(',').map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean)
+    ? raw
+        .split(',')
+        .map((o) => toOriginUrl(o))
+        .filter(Boolean)
     : [];
-  const defaults = ['http://localhost:3000', 'http://127.0.0.1:3000'];
-  const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  const vercelUrl = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '';
-  return new Set([...list, ...(appUrl ? [appUrl] : []), ...(vercelUrl ? [vercelUrl] : []), ...defaults]);
+  const defaults = [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ];
+  const envOrigins = [
+    toOriginUrl(process.env.APP_URL),
+    toOriginUrl(process.env.VERCEL_URL),
+    toOriginUrl(process.env.VERCEL_BRANCH_URL),
+    toOriginUrl(process.env.VERCEL_PROJECT_PRODUCTION_URL),
+  ].filter(Boolean);
+  return new Set([...list, ...envOrigins, ...defaults].map((o) => o.toLowerCase()));
+}
+
+function getRequestHost(req: Request): string {
+  const forwarded = req.headers['x-forwarded-host'];
+  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded || req.headers.host || '';
+  return raw.split(',')[0].trim().toLowerCase();
+}
+
+function isSameOriginRequest(origin: string, req: Request): boolean {
+  const reqHost = getRequestHost(req);
+  if (!reqHost) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return parsed.host.toLowerCase() === reqHost;
+  } catch {
+    return false;
+  }
+}
+
+function isOriginAllowed(origin: string, req: Request): boolean {
+  const normalized = origin.trim().replace(/\/+$/, '').toLowerCase();
+  if (!normalized) return true;
+
+  // Always allow genuine same-origin requests (Vercel production aliases, preview URLs, custom domains, any local port)
+  if (isSameOriginRequest(normalized, req)) return true;
+
+  // Explicitly configured origins (ALLOWED_ORIGINS, APP_URL, Vercel URLs, local dev defaults)
+  if (buildAllowedOrigins().has(normalized)) return true;
+
+  // In non-production dev preview, allow AI Studio *.run.app preview origins
+  if (process.env.NODE_ENV !== 'production' && /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(normalized)) {
+    return true;
+  }
+
+  return false;
 }
 
 function parseJsonField<T>(val: unknown, fallback: T): T {
@@ -379,24 +433,20 @@ app.use(
   })
 );
 
-const allowedOrigins = buildAllowedOrigins();
 app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow same-origin / server-to-server / curl requests with no Origin header
-      if (!origin) return callback(null, true);
-      const normalized = origin.replace(/\/+$/, '');
-      if (allowedOrigins.has(normalized)) return callback(null, true);
-      // In non-production dev preview, allow AI Studio *.run.app preview origins
-      if (process.env.NODE_ENV !== 'production' && /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(normalized)) {
-        return callback(null, true);
-      }
-      return callback(new Error('Origin not allowed by CORS'));
-    },
-    credentials: false,
-    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    maxAge: 600,
+  cors((req, callback) => {
+    const origin = req.headers.origin;
+    if (!origin || isOriginAllowed(origin, req)) {
+      callback(null, {
+        origin: origin ? true : false,
+        credentials: false,
+        methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization'],
+        maxAge: 600,
+      });
+      return;
+    }
+    callback(new Error('Origin not allowed by CORS'));
   })
 );
 
@@ -438,6 +488,7 @@ app.get(
         ...(dbStatus.error ? { message: dbStatus.error } : {}),
       },
       aiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      sessionSecretConfigured: (process.env.SESSION_SECRET || '').trim().length >= 16,
       pythonBridgeConfigured: Boolean((process.env.PYTHON_API_URL || '').trim()),
     });
   })
