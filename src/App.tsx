@@ -18,7 +18,7 @@ import {
 } from './lib/columnMapper';
 import { analyzeUniversalDataset } from './lib/universalAnalyzer';
 import { LandingPage } from './components/LandingPage';
-import { apiUrl } from './lib/api';
+import { apiUrl, readJsonSafe } from './lib/api';
 import { AuthModal } from './components/AuthModal';
 import { AppShell } from './components/AppShell';
 import { ColumnMapperPanel } from './components/ColumnMapperPanel';
@@ -147,9 +147,9 @@ export default function App() {
     setBootError('');
     try {
       const res = await fetch(apiUrl('/api/auth/demo'), { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        setBootError(data.error || 'Could not start demo workspace.');
+      const data = await readJsonSafe<{ error?: string; token?: string; user?: UserProfile }>(res);
+      if (!res.ok || !data?.token || !data?.user) {
+        setBootError(data?.error || `Could not start demo workspace (HTTP ${res.status}).`);
         return;
       }
       setToken(data.token);
