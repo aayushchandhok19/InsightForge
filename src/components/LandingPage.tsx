@@ -206,7 +206,7 @@ export function LandingPage({ onLaunchDemo, onOpenAuth }: LandingPageProps) {
                 Purpose-built operational intelligence across every function
               </h2>
               <p className="text-sm text-slate-600 mt-3 leading-relaxed">
-                Every dashboard reads directly from the active SQLite-persisted dataset, calculates metrics dynamically, and states its reporting period and classification clearly.
+                Every dashboard reads directly from your active dataset (persisted in PostgreSQL for registered accounts or isolated in browser memory for demo sessions), calculates metrics dynamically, and states its reporting period and classification clearly.
               </p>
             </div>
 

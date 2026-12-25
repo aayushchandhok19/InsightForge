@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { apiUrl } from '../../lib/api';
 import {
   Bar,
   BarChart,
@@ -146,7 +147,7 @@ export function Nifty100View({ onAnalyzeInExplorer }: Nifty100ViewProps) {
     if (force) setRefreshing(true);
     else setLoading(true);
     try {
-      const res = await fetch(`/api/market/nifty100${force ? '?refresh=1' : ''}`);
+      const res = await fetch(apiUrl(`/api/market/nifty100${force ? '?refresh=1' : ''}`));
       const data = await res.json();
       if (!res.ok) {
         setErrorMsg(data.error || 'Could not load live NIFTY 100 quotes.');
@@ -173,7 +174,7 @@ export function Nifty100View({ onAnalyzeInExplorer }: Nifty100ViewProps) {
     setHistLoading(true);
     setHistError('');
     try {
-      const res = await fetch(`/api/market/nifty100/${encodeURIComponent(symbol)}?range=${range}`);
+      const res = await fetch(apiUrl(`/api/market/nifty100/${encodeURIComponent(symbol)}?range=${range}`));
       const data = await res.json();
       if (!res.ok) {
         setHistError(data.error || 'Could not load price history.');

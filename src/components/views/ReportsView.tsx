@@ -11,11 +11,13 @@ import {
 import { formatMoney, type DetectedCurrency, type NormalizedDatasetResult } from '../../lib/columnMapper';
 import { downloadCSV, downloadExcelReport, downloadExecutivePDF } from '../../lib/exportClient';
 import { DataTable, PageHeader, Panel } from '../ui/Primitives';
+import { apiUrl } from '../../lib/api';
 
 interface ReportsViewProps {
   mode: 'excel' | 'generator';
   token: string;
   projectId: string;
+  isDemo?: boolean;
   demo: UnifiedDemoData;
   datasetName: string;
   sourceType: DatasetSourceType;
@@ -24,6 +26,7 @@ interface ReportsViewProps {
   normalized?: NormalizedDatasetResult | null;
   reportHistory: ReportHistoryItem[];
   onReportGenerated: () => void;
+  onDemoReportGenerated?: (item: ReportHistoryItem) => void;
 }
 
 const EXCEL_SHEETS = [
@@ -61,6 +64,7 @@ export function ReportsView({
   mode,
   token,
   projectId,
+  isDemo = false,
   demo,
   datasetName,
   sourceType,
@@ -69,6 +73,7 @@ export function ReportsView({
   normalized = null,
   reportHistory,
   onReportGenerated,
+  onDemoReportGenerated,
 }: ReportsViewProps) {
   const [title, setTitle] = useState(
     isUploadedMode && activeUploadedDataset
@@ -98,7 +103,20 @@ export function ReportsView({
   const opsAn = computeOperationsAnalytics(scopedDemo.operations);
 
   const recordHistory = async (format: 'pdf' | 'xlsx' | 'csv', sectionsIncluded: number) => {
-    await fetch('/api/reports', {
+    if (isDemo) {
+      onDemoReportGenerated?.({
+        id: `demo-report-${Date.now()}`,
+        projectId,
+        datasetId: activeDatasetId,
+        datasetName,
+        title,
+        format,
+        sectionsIncluded,
+        createdAt: new Date().toISOString(),
+      });
+      return;
+    }
+    await fetch(apiUrl('/api/reports'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -358,7 +376,10 @@ export function ReportsView({
         </Panel>
       </div>
 
-      <Panel title="Report Generation History" subtitle="Persisted in SQLite database for your workspace">
+      <Panel
+        title="Report Generation History"
+        subtitle={isDemo ? 'Stored in your isolated browser memory for this demo session' : 'Persisted in PostgreSQL database for your workspace'}
+      >
         <DataTable
           columns={['Title', 'Dataset', 'Format', 'Sections', 'Generated At']}
           rows={reportHistory.map((r) => ({

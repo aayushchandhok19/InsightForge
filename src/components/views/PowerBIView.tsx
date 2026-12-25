@@ -9,6 +9,7 @@ import {
 } from '../../lib/powerBiTemplates';
 import { downloadCSV } from '../../lib/exportClient';
 import { CopyButton, IntegrityBanner, PageHeader, Panel } from '../ui/Primitives';
+import { apiUrl } from '../../lib/api';
 
 interface PythonStatus {
   available: boolean;
@@ -33,7 +34,7 @@ export function PowerBIView({
   const checkPythonStatus = async () => {
     setCheckingPy(true);
     try {
-      const res = await fetch('/api/python/status');
+      const res = await fetch(apiUrl('/api/python/status'));
       const json = await res.json();
       setPyStatus(json);
     } catch {

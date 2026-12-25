@@ -2,6 +2,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import Papa from 'papaparse';
 import type { DataRow, ProblemSolverResult, Recommendation } from '../types/domain';
+import { apiUrl } from './api';
 
 function triggerBlobDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -38,7 +39,7 @@ export async function downloadExcelReport(
   },
   filename = 'InsightForge_Business_Report.xlsx'
 ) {
-  const res = await fetch('/api/export/excel', {
+  const res = await fetch(apiUrl('/api/export/excel'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

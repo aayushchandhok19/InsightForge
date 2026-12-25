@@ -18,6 +18,7 @@ import {
 } from './lib/columnMapper';
 import { analyzeUniversalDataset } from './lib/universalAnalyzer';
 import { LandingPage } from './components/LandingPage';
+import { apiUrl } from './lib/api';
 import { AuthModal } from './components/AuthModal';
 import { AppShell } from './components/AppShell';
 import { ColumnMapperPanel } from './components/ColumnMapperPanel';
@@ -50,7 +51,7 @@ export default function App() {
   const [bootError, setBootError] = useState('');
   const [mapperOpen, setMapperOpen] = useState(false);
 
-  // Workspace data from SQLite API
+  // Workspace data (PostgreSQL for registered users; isolated browser memory for demo sessions)
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [datasetsMeta, setDatasetsMeta] = useState<DatasetMetadata[]>([]);
@@ -68,13 +69,32 @@ export default function App() {
   const [activeUploadedDataset, setActiveUploadedDataset] = useState<DatasetFull | null>(null);
   const [activeColumnMapping, setActiveColumnMapping] = useState<ColumnMapping>({});
 
-  const loadWorkspaceData = useCallback(async (authToken: string) => {
+  const loadWorkspaceData = useCallback(async (authToken: string, isDemoSession = false) => {
+    if (isDemoSession) {
+      // Demo sandbox uses strictly browser-isolated in-memory state (zero shared DB reads/writes)
+      setProjects([
+        {
+          id: 'proj-demo-operations',
+          workspaceId: 'ws-demo-insightforge',
+          name: 'Apex Retail & Supply Operations (Demo)',
+          description: 'Isolated in-memory synthetic demonstration workspace. Refreshing resets demo uploads.',
+          industry: 'Omnichannel Retail & Distribution',
+          datasetCount: 0,
+          analysisCount: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ]);
+      setActiveProjectId('proj-demo-operations');
+      return;
+    }
+
     const headers = { Authorization: `Bearer ${authToken}` };
     const [pRes, dRes, aRes, rRes] = await Promise.all([
-      fetch('/api/projects', { headers }),
-      fetch('/api/datasets', { headers }),
-      fetch('/api/analyses', { headers }),
-      fetch('/api/reports', { headers }),
+      fetch(apiUrl('/api/projects'), { headers }),
+      fetch(apiUrl('/api/datasets'), { headers }),
+      fetch(apiUrl('/api/analyses'), { headers }),
+      fetch(apiUrl('/api/reports'), { headers }),
     ]);
 
     if (pRes.ok) {
@@ -87,23 +107,8 @@ export default function App() {
       const dJson = await dRes.json();
       const metaList: DatasetMetadata[] = dJson.datasets || [];
       setDatasetsMeta(metaList);
-      if (metaList.length > 0) {
-        const hydrated = await Promise.all(
-          metaList.slice(0, 12).map(async (m) => {
-            try {
-              const r = await fetch(`/api/datasets/${m.id}`, { headers });
-              if (!r.ok) return null;
-              const j = await r.json();
-              return j.dataset as DatasetFull;
-            } catch {
-              return null;
-            }
-          })
-        );
-        setUploadedDatasetsFull(hydrated.filter((d): d is DatasetFull => d !== null));
-      } else {
-        setUploadedDatasetsFull([]);
-      }
+      // Load lightweight metadata only on login; full dataset rows hydrate on demand via ensureDatasetLoaded()
+      setUploadedDatasetsFull((prev) => prev.filter((cached) => metaList.some((m) => m.id === cached.id)));
     }
     if (aRes.ok) {
       const aJson = await aRes.json();
@@ -115,10 +120,33 @@ export default function App() {
     }
   }, []);
 
+  const ensureDatasetLoaded = useCallback(
+    async (id: string): Promise<DatasetFull | null> => {
+      const cached = uploadedDatasetsFull.find((d) => d.id === id);
+      if (cached) return cached;
+      if (user?.isDemo || !token || id.startsWith('local-') || id.startsWith('demo-')) return null;
+      try {
+        const res = await fetch(apiUrl(`/api/datasets/${encodeURIComponent(id)}`), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return null;
+        const json = await res.json();
+        const ds = json.dataset as DatasetFull;
+        if (ds) {
+          setUploadedDatasetsFull((prev) => [ds, ...prev.filter((x) => x.id !== ds.id)]);
+        }
+        return ds;
+      } catch {
+        return null;
+      }
+    },
+    [token, uploadedDatasetsFull, user?.isDemo]
+  );
+
   const enterDemoWorkspace = useCallback(async () => {
     setBootError('');
     try {
-      const res = await fetch('/api/auth/demo', { method: 'POST' });
+      const res = await fetch(apiUrl('/api/auth/demo'), { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         setBootError(data.error || 'Could not start demo workspace.');
@@ -126,8 +154,15 @@ export default function App() {
       }
       setToken(data.token);
       setUser(data.user);
+      setDatasetsMeta([]);
+      setUploadedDatasetsFull([]);
+      setAnalyses([]);
+      setReports([]);
+      setActiveMode('demo');
+      setActiveUploadedDataset(null);
+      setActiveColumnMapping({});
       setRoute('overview');
-      await loadWorkspaceData(data.token);
+      await loadWorkspaceData(data.token, true);
     } catch {
       setBootError('Unable to reach InsightForge server.');
     }
@@ -146,15 +181,18 @@ export default function App() {
     setUser(nextUser);
     setRoute('overview');
     setUploadedDatasetsFull([]);
+    setDatasetsMeta([]);
+    setAnalyses([]);
+    setReports([]);
     setActiveMode('demo');
     setActiveUploadedDataset(null);
     setActiveColumnMapping({});
-    await loadWorkspaceData(nextToken);
+    await loadWorkspaceData(nextToken, Boolean(nextUser.isDemo));
   };
 
   const handleLogout = () => {
     if (token) {
-      fetch('/api/auth/logout', {
+      fetch(apiUrl('/api/auth/logout'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});
@@ -174,7 +212,17 @@ export default function App() {
 
   const handleDeleteDataset = async (id: string) => {
     if (!token) return;
-    const res = await fetch(`/api/datasets/${id}`, {
+    if (user?.isDemo || id.startsWith('demo-') || id.startsWith('local-')) {
+      setUploadedDatasetsFull((prev) => prev.filter((d) => d.id !== id));
+      setDatasetsMeta((prev) => prev.filter((d) => d.id !== id));
+      if (activeUploadedDataset?.id === id) {
+        setActiveMode('demo');
+        setActiveUploadedDataset(null);
+        setActiveColumnMapping({});
+      }
+      return;
+    }
+    const res = await fetch(apiUrl(`/api/datasets/${encodeURIComponent(id)}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -185,7 +233,7 @@ export default function App() {
         setActiveUploadedDataset(null);
         setActiveColumnMapping({});
       }
-      await loadWorkspaceData(token);
+      await loadWorkspaceData(token, false);
     }
   };
 
@@ -203,47 +251,52 @@ export default function App() {
     const domain = detectBusinessDomains(payload.mapping).primary;
     let savedRecord: DatasetFull | null = null;
 
-    if (token && activeProject?.id && !payload.datasetId && payload.rows.length <= 15000) {
+    // Persist to PostgreSQL ONLY for registered accounts; demo uploads stay isolated in browser memory!
+    if (token && !user?.isDemo && activeProject?.id && !payload.datasetId && payload.rows.length <= 10000) {
       try {
-        const res = await fetch('/api/datasets', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            projectId: activeProject.id,
-            name: payload.name,
-            domain,
-            sourceType: 'user_uploaded',
-            sourceName: payload.name,
-            description: `Uploaded via InsightForge Active Dataset Engine (${payload.rows.length} rows × ${payload.columns.length} cols)`,
-            columns: payload.columns,
-            rows: payload.rows,
-            columnMapping: payload.mapping,
-            qualityScore: quality.qualityScore,
-            isOriginal: true,
-          }),
-        });
-        if (res.ok) {
-          const json = await res.json();
-          savedRecord = { ...json.dataset, rows: payload.rows, columnMapping: payload.mapping };
-          setUploadedDatasetsFull((prev) => [savedRecord!, ...prev.filter((x) => x.id !== savedRecord!.id)]);
-          loadWorkspaceData(token);
+        const bodyPayload = {
+          projectId: activeProject.id,
+          name: payload.name,
+          domain,
+          sourceType: 'user_uploaded',
+          sourceName: payload.name,
+          description: `Uploaded via InsightForge Active Dataset Engine (${payload.rows.length} rows × ${payload.columns.length} cols)`,
+          columns: payload.columns,
+          rows: payload.rows,
+          columnMapping: payload.mapping,
+          qualityScore: quality.qualityScore,
+          isOriginal: true,
+        };
+        const serialized = JSON.stringify(bodyPayload);
+        if (serialized.length <= 3.8 * 1024 * 1024) {
+          const res = await fetch(apiUrl('/api/datasets'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: serialized,
+          });
+          if (res.ok) {
+            const json = await res.json();
+            savedRecord = { ...json.dataset, rows: payload.rows, columnMapping: payload.mapping };
+            setUploadedDatasetsFull((prev) => [savedRecord!, ...prev.filter((x) => x.id !== savedRecord!.id)]);
+            loadWorkspaceData(token, false);
+          }
         }
       } catch {
-        // Keep active in memory even if backend persistence fails
+        // Keep active in memory even if cloud persistence fails
       }
     }
 
     const activeFull: DatasetFull = savedRecord || {
-      id: payload.datasetId || `local-${Date.now()}`,
+      id: payload.datasetId || (user?.isDemo ? `demo-${Date.now()}` : `local-${Date.now()}`),
       projectId: activeProject?.id || '',
       name: payload.name,
       domain,
       sourceType: 'user_uploaded',
-      sourceName: payload.name,
-      description: 'Active user-uploaded dataset',
+      sourceName: user?.isDemo ? 'Isolated Demo Browser Memory' : payload.name,
+      description: user?.isDemo ? 'Isolated in-memory demo upload (not shared with other visitors)' : 'Active user-uploaded dataset',
       rowCount: payload.rows.length,
       columnCount: payload.columns.length,
       columns: payload.columns,
@@ -254,26 +307,26 @@ export default function App() {
       rows: payload.rows,
     };
 
+    if (!savedRecord && user?.isDemo) {
+      setUploadedDatasetsFull((prev) => [activeFull, ...prev.filter((x) => x.id !== activeFull.id)]);
+      setDatasetsMeta((prev) => {
+        const { rows: _r, ...meta } = activeFull;
+        return [meta, ...prev.filter((x) => x.id !== meta.id)];
+      });
+    }
+
     setActiveUploadedDataset(activeFull);
     setActiveColumnMapping(payload.mapping);
     setActiveMode('uploaded');
     setActiveUniversalDataset({
       name: activeFull.name,
       rows: activeFull.rows,
-      sourceLabel: 'Active Uploaded Dataset',
+      sourceLabel: user?.isDemo ? 'Isolated Demo Upload (Browser Memory)' : 'Active Uploaded Dataset',
     });
   };
 
   const handleSelectSavedDataset = async (id: string) => {
-    const existing = uploadedDatasetsFull.find((d) => d.id === id);
-    let target = existing || null;
-    if (!target && token) {
-      const res = await fetch(`/api/datasets/${id}`, { headers: { Authorization: `Bearer ${token}` } });
-      if (res.ok) {
-        const json = await res.json();
-        target = json.dataset as DatasetFull;
-      }
-    }
+    const target = await ensureDatasetLoaded(id);
     if (!target) return;
     const mapping = (target.columnMapping as ColumnMapping | undefined) || autoDetectColumnMapping(target.columns);
     setActiveUploadedDataset(target);
@@ -284,9 +337,15 @@ export default function App() {
 
   const handleSaveMapping = async (mapping: ColumnMapping) => {
     setActiveColumnMapping(mapping);
-    if (activeUploadedDataset && token && !activeUploadedDataset.id.startsWith('local-')) {
-      const domain = detectBusinessDomains(mapping).primary;
-      await fetch(`/api/datasets/${activeUploadedDataset.id}/mapping`, {
+    const domain = detectBusinessDomains(mapping).primary;
+    if (
+      activeUploadedDataset &&
+      token &&
+      !user?.isDemo &&
+      !activeUploadedDataset.id.startsWith('local-') &&
+      !activeUploadedDataset.id.startsWith('demo-')
+    ) {
+      await fetch(apiUrl(`/api/datasets/${encodeURIComponent(activeUploadedDataset.id)}/mapping`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -294,8 +353,8 @@ export default function App() {
         },
         body: JSON.stringify({ columnMapping: mapping, domain }),
       }).catch(() => {});
-      setActiveUploadedDataset((prev) => (prev ? { ...prev, columnMapping: mapping, domain } : prev));
     }
+    setActiveUploadedDataset((prev) => (prev ? { ...prev, columnMapping: mapping, domain } : prev));
   };
 
   const switchToDemo = () => {
@@ -374,12 +433,16 @@ export default function App() {
           <ProblemSolverView
             token={token}
             projectId={activeProject?.id || ''}
+            isDemo={Boolean(user.isDemo)}
             demo={demo}
             uploadedDatasets={uploadedDatasetsFull}
+            datasetsMeta={datasetsMeta}
+            onEnsureDatasetLoaded={ensureDatasetLoaded}
             activeUploadedDataset={isUploadedMode ? activeUploadedDataset : null}
             activeColumnMapping={isUploadedMode ? activeColumnMapping : undefined}
             activeSourceType={sourceType}
-            onAnalysisSaved={() => loadWorkspaceData(token)}
+            onAnalysisSaved={() => loadWorkspaceData(token, Boolean(user.isDemo))}
+            onDemoAnalysisSaved={(item) => setAnalyses((prev) => [item, ...prev])}
           />
         )}
 
@@ -397,6 +460,8 @@ export default function App() {
             token={token}
             demo={demo}
             uploadedDatasets={uploadedDatasetsFull}
+            datasetsMeta={datasetsMeta}
+            onEnsureDatasetLoaded={ensureDatasetLoaded}
             activeDataset={activeUniversalDataset}
             onDatasetLoaded={(ds) => setActiveUniversalDataset(ds)}
           />
@@ -560,11 +625,19 @@ export default function App() {
           <DataLabView
             token={token}
             projectId={activeProject?.id || ''}
+            isDemo={Boolean(user.isDemo)}
             demo={demo}
             uploadedDatasets={uploadedDatasetsFull}
+            datasetsMeta={datasetsMeta}
+            onEnsureDatasetLoaded={ensureDatasetLoaded}
             onDatasetSaved={(ds) => {
-              setUploadedDatasetsFull((prev) => [ds, ...prev]);
-              loadWorkspaceData(token);
+              setUploadedDatasetsFull((prev) => [ds, ...prev.filter((x) => x.id !== ds.id)]);
+              if (user.isDemo) {
+                const { rows: _r, ...meta } = ds;
+                setDatasetsMeta((prev) => [meta, ...prev.filter((x) => x.id !== meta.id)]);
+              } else {
+                loadWorkspaceData(token, false);
+              }
             }}
             onAnalyzeInExplorer={(name, rows) => {
               setActiveUniversalDataset({ name, rows, sourceLabel: 'Prepared in Data Lab' });
@@ -594,6 +667,7 @@ export default function App() {
             mode="excel"
             token={token}
             projectId={activeProject?.id || ''}
+            isDemo={Boolean(user.isDemo)}
             demo={demo}
             datasetName={datasetLabel}
             sourceType={sourceType}
@@ -601,7 +675,8 @@ export default function App() {
             activeUploadedDataset={isUploadedMode ? activeUploadedDataset : null}
             normalized={normalizedActive}
             reportHistory={reports}
-            onReportGenerated={() => loadWorkspaceData(token)}
+            onReportGenerated={() => loadWorkspaceData(token, Boolean(user.isDemo))}
+            onDemoReportGenerated={(item) => setReports((prev) => [item, ...prev])}
           />
         )}
 
@@ -610,6 +685,7 @@ export default function App() {
             mode="generator"
             token={token}
             projectId={activeProject?.id || ''}
+            isDemo={Boolean(user.isDemo)}
             demo={demo}
             datasetName={datasetLabel}
             sourceType={sourceType}
@@ -617,7 +693,8 @@ export default function App() {
             activeUploadedDataset={isUploadedMode ? activeUploadedDataset : null}
             normalized={normalizedActive}
             reportHistory={reports}
-            onReportGenerated={() => loadWorkspaceData(token)}
+            onReportGenerated={() => loadWorkspaceData(token, Boolean(user.isDemo))}
+            onDemoReportGenerated={(item) => setReports((prev) => [item, ...prev])}
           />
         )}
 
@@ -627,7 +704,7 @@ export default function App() {
             projects={projects}
             activeProjectId={activeProject?.id || ''}
             onSelectProject={setActiveProjectId}
-            onRefresh={() => loadWorkspaceData(token)}
+            onRefresh={() => loadWorkspaceData(token, Boolean(user.isDemo))}
             datasets={datasetsMeta}
             analyses={analyses}
             reports={reports}

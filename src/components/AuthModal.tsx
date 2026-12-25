@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import type { UserProfile } from '../types/domain';
+import { apiUrl } from '../lib/api';
 
 interface AuthModalProps {
   open: boolean;
@@ -28,7 +29,7 @@ export function AuthModal({ open, initialMode = 'login', onClose, onAuthenticate
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const body = mode === 'login' ? { email, password } : { email, password, fullName, organization };
-      const res = await fetch(endpoint, {
+      const res = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

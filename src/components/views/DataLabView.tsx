@@ -7,12 +7,16 @@ import { applyCleaningOperation, mergeDatasets, profileDataset } from '../../lib
 import { getMessyDemoRows } from '../../lib/sampleDatasets';
 import { downloadCSV } from '../../lib/exportClient';
 import { DataTable, IntegrityBanner, KpiMetric, PageHeader, Panel } from '../ui/Primitives';
+import { apiUrl } from '../../lib/api';
 
 interface DataLabViewProps {
   token: string;
   projectId: string;
+  isDemo?: boolean;
   demo: UnifiedDemoData;
   uploadedDatasets: DatasetFull[];
+  datasetsMeta?: { id: string; name: string }[];
+  onEnsureDatasetLoaded?: (id: string) => Promise<DatasetFull | null>;
   onDatasetSaved: (ds: DatasetFull) => void;
   onAnalyzeInExplorer: (name: string, rows: DataRow[]) => void;
   onActivateDataset?: (name: string, rows: DataRow[], columns: string[]) => void;
@@ -53,7 +57,18 @@ const PUBLIC_SOURCES = [
   },
 ];
 
-export function DataLabView({ token, projectId, demo, uploadedDatasets, onDatasetSaved, onAnalyzeInExplorer, onActivateDataset }: DataLabViewProps) {
+export function DataLabView({
+  token,
+  projectId,
+  isDemo = false,
+  demo,
+  uploadedDatasets,
+  datasetsMeta = [],
+  onEnsureDatasetLoaded,
+  onDatasetSaved,
+  onAnalyzeInExplorer,
+  onActivateDataset,
+}: DataLabViewProps) {
   const [tab, setTab] = useState<'prepare' | 'sources'>('prepare');
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -188,25 +203,53 @@ export function DataLabView({ token, projectId, demo, uploadedDatasets, onDatase
   const handleSaveToWorkspace = async () => {
     setSaveMsg('');
     setErrorMsg('');
+    if (isDemo) {
+      const localDs: DatasetFull = {
+        id: `demo-local-${Date.now()}`,
+        projectId,
+        name: `${datasetName} (Cleaned)`,
+        domain,
+        sourceType,
+        sourceName: 'Isolated Demo Browser Memory',
+        description: `Prepared in Data Lab with ${logs.length} transformation log entry(s).`,
+        rowCount: workingRows.length,
+        columnCount: workingCols.length,
+        columns: workingCols,
+        isOriginal: false,
+        qualityScore: quality.overallScore,
+        createdAt: new Date().toISOString(),
+        rows: workingRows,
+      };
+      onDatasetSaved(localDs);
+      setSaveMsg(`Saved "${localDs.name}" (${localDs.rowCount} rows) in your isolated browser memory. Sign in to persist datasets in PostgreSQL.`);
+      return;
+    }
+
     try {
-      const res = await fetch('/api/datasets', {
+      const payloadBody = {
+        projectId,
+        name: `${datasetName} (Cleaned)`,
+        domain,
+        sourceType,
+        sourceName: sourceType === 'user_uploaded' ? 'Local File Upload' : 'InsightForge Sandbox',
+        description: `Prepared in Data Lab with ${logs.length} transformation log entry(s).`,
+        columns: workingCols,
+        rows: workingRows.slice(0, 5000),
+        isOriginal: false,
+        qualityScore: quality.overallScore,
+      };
+      const serialized = JSON.stringify(payloadBody);
+      if (serialized.length > 3.8 * 1024 * 1024) {
+        setErrorMsg('Dataset exceeds the 4 MB serverless persistence limit. Reduce rows or keep it active in browser memory.');
+        return;
+      }
+      const res = await fetch(apiUrl('/api/datasets'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          projectId,
-          name: `${datasetName} (Cleaned)`,
-          domain,
-          sourceType,
-          sourceName: sourceType === 'user_uploaded' ? 'Local File Upload' : 'InsightForge Sandbox',
-          description: `Prepared in Data Lab with ${logs.length} transformation log entry(s).`,
-          columns: workingCols,
-          rows: workingRows.slice(0, 5000),
-          isOriginal: false,
-          qualityScore: quality.overallScore,
-        }),
+        body: serialized,
       });
       const data = await res.json();
       if (!res.ok) {
@@ -214,7 +257,7 @@ export function DataLabView({ token, projectId, demo, uploadedDatasets, onDatase
         return;
       }
       onDatasetSaved({ ...data.dataset, rows: workingRows });
-      setSaveMsg(`Saved "${data.dataset.name}" (${data.dataset.rowCount} rows) to your SQLite workspace. Original rows remain untouched.`);
+      setSaveMsg(`Saved "${data.dataset.name}" (${data.dataset.rowCount} rows) to your PostgreSQL workspace. Original rows remain untouched.`);
     } catch {
       setErrorMsg('Server error while saving cleaned dataset.');
     }
@@ -521,18 +564,24 @@ export function DataLabView({ token, projectId, demo, uploadedDatasets, onDatase
                 </div>
 
                 {/* Merge with saved dataset */}
-                {uploadedDatasets.length > 0 && (
+                {(uploadedDatasets.length > 0 || datasetsMeta.length > 0) && (
                   <div className="pt-3 border-t border-slate-100 space-y-2">
                     <label className="block font-semibold text-slate-700">Merge (Left Join) with Saved Dataset</label>
                     <div className="flex gap-2">
                       <select value={mergeTargetId} onChange={(e) => setMergeTargetId(e.target.value)} className="flex-1 px-2 py-1.5 border border-slate-300 rounded-md bg-white">
                         <option value="">Select dataset...</option>
                         {uploadedDatasets.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+                        {datasetsMeta
+                          .filter((m) => !uploadedDatasets.some((d) => d.id === m.id))
+                          .map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                       </select>
                       <input type="text" value={mergeKey} onChange={(e) => setMergeKey(e.target.value)} placeholder="key_col" className="w-24 px-2 py-1.5 border border-slate-300 rounded-md" />
                       <button
-                        onClick={() => {
-                          const target = uploadedDatasets.find((d) => d.id === mergeTargetId);
+                        onClick={async () => {
+                          let target = uploadedDatasets.find((d) => d.id === mergeTargetId) || null;
+                          if (!target && mergeTargetId && onEnsureDatasetLoaded) {
+                            target = await onEnsureDatasetLoaded(mergeTargetId);
+                          }
                           if (!target) return;
                           const res = mergeDatasets(workingRows, workingCols, target.rows, target.columns, mergeKey);
                           runOp('Merge', () => ({ rows: res.rows, columns: res.columns, summary: `Joined on "${mergeKey}" (${res.matchedCount} matched row(s)).` }));

@@ -170,80 +170,118 @@ export const POWER_QUERY_M_SCRIPT = `let
 in
     CleanNulls`;
 
-export const POSTGRESQL_SCHEMA_DDL = `-- InsightForge Production PostgreSQL Schema (compatible with SQLite dev store)
-CREATE TABLE users (
-  id UUID PRIMARY KEY,
-  email VARCHAR(180) UNIQUE NOT NULL,
+export const POSTGRESQL_SCHEMA_DDL = `-- InsightForge PostgreSQL Schema (Production, Preview & Local Dev)
+-- Synced with server/migrations.ts & docs/schema.sql (TEXT IDs, JSONB payloads)
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  id TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
-  is_demo BOOLEAN DEFAULT FALSE,
-  created_at TIMESTAMPTZ NOT NULL
+  is_demo BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE user_profiles (
-  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  full_name VARCHAR(100) NOT NULL,
-  organization VARCHAR(120),
-  role_title VARCHAR(80),
-  pii_masking_default BOOLEAN DEFAULT TRUE,
-  updated_at TIMESTAMPTZ NOT NULL
+CREATE TABLE IF NOT EXISTS companies (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT UNIQUE NOT NULL,
+  plan_tier TEXT NOT NULL DEFAULT 'standard',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE workspaces (
-  id UUID PRIMARY KEY,
-  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name VARCHAR(120) NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL
+CREATE TABLE IF NOT EXISTS company_memberships (
+  id TEXT PRIMARY KEY,
+  company_id TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'owner' CHECK (role IN ('owner', 'admin', 'analyst', 'viewer')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (company_id, user_id)
 );
 
-CREATE TABLE projects (
-  id UUID PRIMARY KEY,
-  workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name VARCHAR(120) NOT NULL,
-  description TEXT,
-  industry VARCHAR(100),
-  created_at TIMESTAMPTZ NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL
+CREATE TABLE IF NOT EXISTS user_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at BIGINT NOT NULL,
+  revoked BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE datasets (
-  id UUID PRIMARY KEY,
-  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name VARCHAR(140) NOT NULL,
-  domain VARCHAR(40) NOT NULL,
-  source_type VARCHAR(30) NOT NULL,
-  row_count INT NOT NULL,
-  column_count INT NOT NULL,
-  quality_score NUMERIC(5,2),
-  is_original BOOLEAN DEFAULT TRUE,
-  parent_dataset_id UUID,
-  created_at TIMESTAMPTZ NOT NULL
+CREATE TABLE IF NOT EXISTS user_profiles (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  full_name TEXT NOT NULL,
+  organization TEXT NOT NULL DEFAULT '',
+  role_title TEXT NOT NULL DEFAULT 'Business Analyst',
+  pii_masking_default BOOLEAN NOT NULL DEFAULT TRUE,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE analysis_results (
-  id UUID PRIMARY KEY,
-  session_id UUID NOT NULL,
-  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  dataset_id UUID NOT NULL,
-  domain VARCHAR(40) NOT NULL,
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  industry TEXT NOT NULL DEFAULT 'Multi-Channel Operations',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS datasets (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  company_id TEXT REFERENCES companies(id) ON DELETE CASCADE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  column_count INTEGER NOT NULL DEFAULT 0,
+  columns_json JSONB NOT NULL,
+  column_mapping_json JSONB,
+  rows_json JSONB NOT NULL,
+  quality_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+  is_original BOOLEAN NOT NULL DEFAULT TRUE,
+  parent_dataset_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS analysis_results (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES analysis_sessions(id) ON DELETE CASCADE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  dataset_id TEXT NOT NULL,
+  domain TEXT NOT NULL,
   question TEXT NOT NULL,
-  sufficient_data BOOLEAN NOT NULL,
+  sufficient_data BOOLEAN NOT NULL DEFAULT TRUE,
   result_json JSONB NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE reports (
-  id UUID PRIMARY KEY,
-  project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  dataset_id UUID NOT NULL,
-  title VARCHAR(200) NOT NULL,
-  format VARCHAR(10) NOT NULL,
-  sections_included INT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL
+CREATE TABLE IF NOT EXISTS reports (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  dataset_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  format TEXT NOT NULL,
+  sections_included INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_datasets_project ON datasets(project_id);
-CREATE INDEX idx_analysis_owner ON analysis_results(owner_user_id);`;
+-- Plus: data_sources, dataset_columns, uploaded_files, analysis_sessions,
+-- business_problems, recommendations, and audit_logs (full DDL in docs/schema.sql).`;

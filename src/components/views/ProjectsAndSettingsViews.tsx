@@ -9,6 +9,7 @@ import type {
 } from '../../types/domain';
 import { POSTGRESQL_SCHEMA_DDL } from '../../lib/powerBiTemplates';
 import { CopyButton, DataTable, PageHeader, Panel } from '../ui/Primitives';
+import { apiUrl } from '../../lib/api';
 
 export function ProjectsView({
   token,
@@ -40,7 +41,7 @@ export function ProjectsView({
     e.preventDefault();
     if (!name.trim()) return;
     setMsg('');
-    const res = await fetch('/api/projects', {
+    const res = await fetch(apiUrl('/api/projects'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -64,7 +65,7 @@ export function ProjectsView({
       setMsg('At least one workspace project must remain active.');
       return;
     }
-    const res = await fetch(`/api/projects/${id}`, {
+    const res = await fetch(apiUrl(`/api/projects/${id}`), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -165,7 +166,7 @@ export function ProjectsView({
         </Panel>
       </div>
 
-      <Panel title="Uploaded & Cleaned Datasets" subtitle="Manage files stored inside your SQLite workspace">
+      <Panel title="Uploaded & Cleaned Datasets" subtitle="Manage files stored inside your workspace">
         {datasets.length === 0 ? (
           <p className="text-xs text-slate-500 py-4">No custom datasets saved yet. Upload a CSV/XLSX in Data Lab and click "Save Cleaned Copy".</p>
         ) : (
@@ -238,7 +239,7 @@ export function SettingsView({
   const [logs, setLogs] = useState<{ id: string; action: string; entityType: string; details: string; createdAt: string }[]>([]);
 
   useEffect(() => {
-    fetch('/api/audit-logs', { headers: { Authorization: `Bearer ${token}` } })
+    fetch(apiUrl('/api/audit-logs'), { headers: { Authorization: `Bearer ${token}` } })
       .then((r) => r.json())
       .then((d) => setLogs(d.logs || []))
       .catch(() => {});
@@ -247,7 +248,7 @@ export function SettingsView({
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg('');
-    const res = await fetch('/api/profile', {
+    const res = await fetch(apiUrl('/api/profile'), {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -265,7 +266,7 @@ export function SettingsView({
   };
 
   const purgeData = async () => {
-    const res = await fetch('/api/account/data', {
+    const res = await fetch(apiUrl('/api/account/data'), {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -330,7 +331,7 @@ export function SettingsView({
       {/* Technical Documentation for Portfolio & Production Deployment */}
       <Panel
         title="Production PostgreSQL Schema (DDL)"
-        subtitle="Active runtime uses Node SQLite (17 relational tables with multi-company RBAC, revocable sessions & column mappings); deploy directly to PostgreSQL with docs/schema.sql"
+        subtitle="Active runtime uses PostgreSQL exclusively via DATABASE_URL (17 relational tables + schema_migrations, TEXT IDs, JSONB payloads, advisory-locked migrations). Reference DDL in docs/schema.sql"
         right={<CopyButton text={POSTGRESQL_SCHEMA_DDL} label="Copy SQL" />}
       >
         <pre className="text-[11px] font-mono bg-slate-900 text-slate-100 p-4 rounded-md overflow-x-auto max-h-[300px] leading-relaxed">
@@ -365,12 +366,12 @@ export function SettingsView({
 
         <Panel title="Deployment Checklist" subtitle="Environment variables & security controls">
           <ul className="space-y-2 text-xs text-slate-700 leading-relaxed list-disc pl-5">
-            <li>Build command: <span className="font-mono">npm run build</span> (bundles Vite frontend + esbuild Express backend).</li>
-            <li>Start command: <span className="font-mono">npm start</span> (serves API and static frontend on port 3000 / <span className="font-mono">$PORT</span>).</li>
-            <li>Required optional secrets: <span className="font-mono">SESSION_SECRET</span> (defaults to in-memory random 32B key) and <span className="font-mono">GEMINI_API_KEY</span> (for optional AI summary toggle only).</li>
+            <li>Frontend build command: <span className="font-mono">npm run build:web</span> (Vercel output <span className="font-mono">dist/</span>; <span className="font-mono">/api/*</span> runs serverless via <span className="font-mono">api/index.ts</span>).</li>
+            <li>Optional standalone server: <span className="font-mono">npm run build:server</span> &amp; <span className="font-mono">npm start</span> (Render/Node 22).</li>
+            <li>Mandatory server env vars: <span className="font-mono">DATABASE_URL</span> (PostgreSQL), <span className="font-mono">SESSION_SECRET</span> (prod), and <span className="font-mono">ALLOWED_ORIGINS</span>.</li>
+            <li>Optional server env vars: <span className="font-mono">GEMINI_API_KEY</span> (consent-gated AI summaries) and <span className="font-mono">PYTHON_API_URL</span> (external FastAPI bridge).</li>
             <li>Passwords are salted and hashed with <span className="font-mono">crypto.scryptSync</span> and verified using timing-safe comparison.</li>
-            <li>Session tokens are kept strictly in React memory — never written to <span className="font-mono">localStorage</span>.</li>
-            <li>Raw uploaded datasets are never sent to external AI APIs without explicit per-query consent.</li>
+            <li>Registered session tokens are verified fail-closed against PostgreSQL <span className="font-mono">user_sessions</span>; demo uploads stay isolated in browser memory.</li>
           </ul>
         </Panel>
       </div>

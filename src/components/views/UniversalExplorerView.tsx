@@ -31,6 +31,8 @@ interface UniversalExplorerViewProps {
   token: string;
   demo: UnifiedDemoData;
   uploadedDatasets: DatasetFull[];
+  datasetsMeta?: { id: string; name: string; rowCount: number }[];
+  onEnsureDatasetLoaded?: (id: string) => Promise<DatasetFull | null>;
   activeDataset: { name: string; rows: DataRow[]; sourceLabel: string } | null;
   onDatasetLoaded: (ds: { name: string; rows: DataRow[]; sourceLabel: string }) => void;
 }
@@ -39,6 +41,8 @@ export function UniversalExplorerView({
   token,
   demo,
   uploadedDatasets,
+  datasetsMeta = [],
+  onEnsureDatasetLoaded,
   activeDataset,
   onDatasetLoaded,
 }: UniversalExplorerViewProps) {
@@ -292,7 +296,18 @@ export function UniversalExplorerView({
           <select
             aria-label="Choose dataset to analyze"
             value={selectedSource}
-            onChange={(e) => setSelectedSource(e.target.value)}
+            onChange={async (e) => {
+              const val = e.target.value;
+              setSelectedSource(val);
+              if (
+                val !== 'custom-active' &&
+                !val.startsWith('demo-') &&
+                !uploadedDatasets.some((d) => d.id === val) &&
+                onEnsureDatasetLoaded
+              ) {
+                await onEnsureDatasetLoaded(val);
+              }
+            }}
             className="min-w-[260px] px-3 py-2 bg-white border border-slate-300 rounded-md font-medium text-slate-800"
           >
             {activeDataset && <option value="custom-active">Active: {activeDataset.name} ({activeDataset.rows.length} rows)</option>}
@@ -302,6 +317,13 @@ export function UniversalExplorerView({
                   {d.name} ({d.rowCount} rows)
                 </option>
               ))}
+              {datasetsMeta
+                .filter((m) => !uploadedDatasets.some((d) => d.id === m.id))
+                .map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.rowCount} rows)
+                  </option>
+                ))}
             </optgroup>
             <optgroup label="Demo Tables">
               <option value="demo-sales">Demo Sales Orders ({demo.sales.length} rows)</option>

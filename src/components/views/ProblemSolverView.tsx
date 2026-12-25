@@ -20,6 +20,7 @@ import type { ColumnMapping } from '../../lib/columnMapper';
 import { runBusinessProblemSolver } from '../../lib/problemSolver';
 import { downloadExcelReport, exportProblemSolverPDF } from '../../lib/exportClient';
 import { DataTable, KpiMetric, PageHeader, Panel } from '../ui/Primitives';
+import { apiUrl } from '../../lib/api';
 
 const EXAMPLE_QUESTIONS = [
   'Why did revenue decline recently?',
@@ -34,23 +35,41 @@ const EXAMPLE_QUESTIONS = [
 interface ProblemSolverViewProps {
   token: string;
   projectId: string;
+  isDemo?: boolean;
   demo: UnifiedDemoData;
   uploadedDatasets: DatasetFull[];
+  datasetsMeta?: { id: string; name: string; rowCount: number }[];
+  onEnsureDatasetLoaded?: (id: string) => Promise<DatasetFull | null>;
   activeUploadedDataset?: DatasetFull | null;
   activeColumnMapping?: ColumnMapping;
   activeSourceType: DatasetSourceType;
   onAnalysisSaved: () => void;
+  onDemoAnalysisSaved?: (item: {
+    id: string;
+    projectId: string;
+    datasetId: string;
+    datasetName: string;
+    domain: string;
+    question: string;
+    summary: string;
+    sufficientData: boolean;
+    createdAt: string;
+  }) => void;
 }
 
 export function ProblemSolverView({
   token,
   projectId,
+  isDemo = false,
   demo,
   uploadedDatasets,
+  datasetsMeta = [],
+  onEnsureDatasetLoaded,
   activeUploadedDataset,
   activeColumnMapping,
   activeSourceType,
   onAnalysisSaved,
+  onDemoAnalysisSaved,
 }: ProblemSolverViewProps) {
   const [question, setQuestion] = useState(EXAMPLE_QUESTIONS[0]);
   const [selectedScope, setSelectedScope] = useState<string>(
@@ -133,9 +152,12 @@ export function ProblemSolverView({
         forceSingleDataset: true,
       });
     } else {
-      const ds =
+      let ds =
         (activeUploadedDataset && activeUploadedDataset.id === selectedScope ? activeUploadedDataset : undefined) ||
         uploadedDatasets.find((u) => u.id === selectedScope);
+      if (!ds && onEnsureDatasetLoaded) {
+        ds = (await onEnsureDatasetLoaded(selectedScope)) || undefined;
+      }
       if (!ds) return;
       res = runBusinessProblemSolver({
         question: q,
@@ -151,14 +173,9 @@ export function ProblemSolverView({
 
     setResult(res);
 
-    // Save to persistent history in SQLite
-    fetch('/api/analyses', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
+    if (isDemo) {
+      onDemoAnalysisSaved?.({
+        id: `demo-analysis-${Date.now()}`,
         projectId,
         datasetId: res.datasetId,
         datasetName: res.datasetName,
@@ -166,20 +183,39 @@ export function ProblemSolverView({
         question: res.question,
         summary: res.findings[0] || '',
         sufficientData: res.sufficientData,
-        result: res,
-        recommendations: res.recommendations,
-      }),
-    })
-      .then((r) => {
-        if (r.ok) onAnalysisSaved();
+        createdAt: new Date().toISOString(),
+      });
+    } else {
+      // Save to persistent history in PostgreSQL
+      fetch(apiUrl('/api/analyses'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          projectId,
+          datasetId: res.datasetId,
+          datasetName: res.datasetName,
+          domain: res.domain,
+          question: res.question,
+          summary: res.findings[0] || '',
+          sufficientData: res.sufficientData,
+          result: res,
+          recommendations: res.recommendations,
+        }),
       })
-      .catch(() => {});
+        .then((r) => {
+          if (r.ok) onAnalysisSaved();
+        })
+        .catch(() => {});
+    }
 
     // Optional AI narrative enhancement strictly gated by user consent toggle
     if (consentAI && res.sufficientData) {
       setAiBusy(true);
       try {
-        const aiRes = await fetch('/api/solve-narrative', {
+        const aiRes = await fetch(apiUrl('/api/solve-narrative'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -285,6 +321,13 @@ export function ProblemSolverView({
                     {u.name} ({u.rowCount} rows){u.id === activeUploadedDataset?.id ? ' · Active' : ''}
                   </option>
                 ))}
+                {datasetsMeta
+                  .filter((m) => !uploadedDatasets.some((u) => u.id === m.id) && m.id !== activeUploadedDataset?.id)
+                  .map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.rowCount} rows)
+                    </option>
+                  ))}
               </select>
               <button
                 onClick={() => runAnalysis()}
